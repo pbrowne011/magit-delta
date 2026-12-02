@@ -63,6 +63,20 @@ will be added if not present."
                  (const :tag "Show" nil))
   :group 'magit-delta)
 
+(defconst magit-delta--text-preserving-args
+  '("--line-numbers-left-format" ""
+    "--line-numbers-right-format" ""
+    "--hunk-header-style" "raw"
+    "--max-line-length" "0"
+    "--tabs" "0")
+  "Delta arguments that stop gitconfig from changing the diff text.
+Magit reads the buffer text as the diff itself: it finds the end of a
+hunk from the first character of each line, and builds the patches
+for staging and discarding from it.  Delta may therefore only add
+colors.  These arguments undo the settings that otherwise add line
+number columns, expand tabs, truncate long lines or drop the hunk
+header.  They come last so that they override gitconfig.")
+
 (defun magit-delta--make-delta-args ()
   "Make final list of delta command-line arguments."
   (let ((args magit-delta-delta-args))
@@ -75,7 +89,7 @@ will be added if not present."
                        args)))
     (unless (member "--color-only" args)
       (setq args (cons "--color-only" args)))
-    args))
+    (append args magit-delta--text-preserving-args)))
 
 (defvar magit-delta--magit-diff-refine-hunk--orig-value nil)
 
