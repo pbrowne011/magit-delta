@@ -20,6 +20,7 @@
 (require 'magit)
 (require 'xterm-color)
 (require 'dash)
+(require 'cl-lib)
 
 (defgroup magit-delta nil
   "Magit delta customizations."
@@ -133,13 +134,63 @@ https://github.com/dandavison/delta"
   "Call delta on buffer contents and convert ANSI escape sequences to overlays.
 
 The input buffer contents are expected to be raw git output."
-  (apply #'call-process-region
-         (point-min) (point-max)
-         magit-delta-delta-executable t t nil (magit-delta--make-delta-args))
-  (let ((buffer-read-only nil))
-    (xterm-color-colorize-buffer 'use-overlays)
-    (if magit-delta-hide-plus-minus-markers
-        (magit-delta-hide-plus-minus-markers))))
+  (let ((original (buffer-substring-no-properties (point-min) (point-max))))
+    (apply #'call-process-region
+           (point-min) (point-max)
+           magit-delta-delta-executable t t nil (magit-delta--make-delta-args))
+    (let ((buffer-read-only nil))
+      (xterm-color-colorize-buffer 'use-overlays)
+      (if magit-delta-hide-plus-minus-markers
+          (magit-delta-hide-plus-minus-markers))
+      (magit-delta--restore-unfaithful-files original))))
+
+(defun magit-delta--file-chunks (text)
+  "Split TEXT into (BEG . END) offsets, one per file diff.
+The first chunk also covers any text before the first `diff ' line,
+such as a diffstat."
+  (let ((starts (list 0)) (pos 0))
+    (while (string-match "^diff " text pos)
+      (unless (= (match-beginning 0) 0)
+        (push (match-beginning 0) starts))
+      (setq pos (match-end 0)))
+    (setq starts (nreverse starts))
+    (cl-mapcar #'cons starts (append (cdr starts) (list (length text))))))
+
+(defun magit-delta--restore-unfaithful-files (original)
+  "Undo delta for each file diff whose text differs from ORIGINAL.
+
+ORIGINAL is the raw git output that delta's output replaced.  Magit
+washes the buffer by looking at the first character of each line,
+and stages hunks using the buffer text, so delta may only add
+colors.  `magit-delta--text-preserving-args' covers the delta
+settings known to change the text.  This catches the rest, such as
+CRLF line endings or invalid UTF-8, which delta alters whatever its
+settings: put the original text back for the affected files.  They
+are then shown without delta highlighting."
+  (let ((current (buffer-substring-no-properties (point-min) (point-max)))
+        (restored 0))
+    (unless (string= current original)
+      (let ((old (magit-delta--file-chunks original))
+            (new (magit-delta--file-chunks current)))
+        (when (/= (length old) (length new))
+          ;; Delta added or removed lines, so the files cannot be matched up.
+          (setq old (list (cons 0 (length original)))
+                new (list (cons 0 (length current)))))
+        ;; Go backwards so that earlier offsets remain valid.
+        (cl-loop for o in (reverse old)
+                 for n in (reverse new)
+                 unless (string= (substring original (car o) (cdr o))
+                                 (substring current (car n) (cdr n)))
+                 do (let ((beg (+ (point-min) (car n)))
+                          (end (+ (point-min) (cdr n))))
+                      (cl-incf restored)
+                      (remove-overlays beg end)
+                      (delete-region beg end)
+                      (goto-char beg)
+                      (insert (substring original (car o) (cdr o)))))
+        (goto-char (point-min))
+        (message "magit-delta: delta changed the text of %d file diff(s); showing %s without delta"
+                 restored (if (= restored 1) "it" "them"))))))
 
 (defun magit-delta-hide-plus-minus-markers ()
   "Apply text properties to hide the +/- markers at the beginning of lines."

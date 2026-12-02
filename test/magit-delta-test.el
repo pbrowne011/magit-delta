@@ -117,5 +117,44 @@ turns on every setting that changes text, whatever the user has."
                                  (should (string-match-p "^\\+line 1100 new$" unstaged))
                                  (should-not (string-match-p "^\\+line 5 new$" unstaged)))))
 
+(defun magit-delta-test--commit-file (dir name old new)
+  "Commit file NAME with content OLD, then modify it to NEW in DIR."
+  (let ((coding-system-for-write 'no-conversion)
+        (file (expand-file-name name dir)))
+    (write-region old nil file nil 'quiet)
+    (magit-delta-test--git dir "add" name)
+    (magit-delta-test--git dir "commit" "-qm" name)
+    (write-region new nil file nil 'quiet)))
+
+(ert-deftest magit-delta-test-restores-files-delta-cannot-keep ()
+  "Files whose text delta alters regardless of settings are shown raw."
+  (magit-delta-test--with-repo '("good.txt") 40 (lambda (i) (= 0 (% i 5)))
+                               (magit-delta-test--commit-file
+                                dir "crlf.txt" "one\r\ntwo\r\nthree\r\n" "one\r\nTWO\r\nthree\r\n")
+                               (magit-delta-test--commit-file
+                                dir "latin1.txt" "caf\351 one\nsame\n" "caf\351 two\nsame\n")
+                               (let ((off (magit-delta-test--render dir nil))
+                                     (on (magit-delta-test--render dir t)))
+                                 (should (equal (car off) (car on)))
+                                 ;; good.txt still gets delta's colors.
+                                 (should (> (cdr on) 20)))))
+
+(ert-deftest magit-delta-test-restores-only-the-changed-file ()
+  "A file that does not survive delta unchanged does not affect others."
+  (magit-delta-test--with-repo '("a.txt" "b.txt" "c.txt") 40
+                               (lambda (i) (= 0 (% i 5)))
+                               (let* ((wrapper (expand-file-name "fake-delta" dir))
+                                      (magit-delta-delta-executable wrapper))
+                                 ;; Prefix the lines of b.txt with something that is not a diff
+                                 ;; marker, as delta did with line numbers.
+                                 (with-temp-file wrapper
+                                   (insert "#!/bin/sh\ndelta \"$@\" | awk '/^diff /{bad = ($0 ~ /b.txt/)} "
+                                           "bad && /line [0-9]/{$0 = \"1000 | \" $0} 1'\n"))
+                                 (set-file-modes wrapper #o755)
+                                 (let ((off (magit-delta-test--render dir nil))
+                                       (on (magit-delta-test--render dir t)))
+                                   (should (equal (car off) (car on)))
+                                   (should (> (cdr on) 50))))))
+
 (provide 'magit-delta-test)
 ;;; magit-delta-test.el ends here
